@@ -1,0 +1,109 @@
+name: Build Split TM for macOS
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: split-tm-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-macos:
+    name: Verify and package macOS app (Intel + Apple Silicon)
+    runs-on: macos-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: "**/package-lock.json"
+
+      - name: Locate Split TM project
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$GITHUB_WORKSPACE"
+          PROJECT=""
+
+          while IFS= read -r PACKAGE; do
+            if node -e "const p=require(process.argv[1]); process.exit(p.scripts?.['dist:mac:unsigned'] && p.scripts?.verify ? 0 : 1)" "$PACKAGE"; then
+              PROJECT="$(dirname "$PACKAGE")"
+              break
+            fi
+          done < <(find "$ROOT" -type f -name package.json \
+            -not -path '*/node_modules/*' -not -path '*/.git/*' -print)
+
+          if [[ -z "$PROJECT" ]]; then
+            echo "Could not find the Split TM package.json with dist:mac:unsigned and verify scripts." >&2
+            exit 1
+          fi
+          if [[ ! -f "$PROJECT/package-lock.json" ]]; then
+            echo "package-lock.json is missing from $PROJECT" >&2
+            exit 1
+          fi
+
+          echo "Split TM project directory: $PROJECT"
+          echo "PROJECT_DIR=$PROJECT" >> "$GITHUB_ENV"
+
+      - name: Install locked dependencies
+        run: |
+          cd "$PROJECT_DIR"
+          npm ci
+
+      - name: Run TypeScript checks and automated tests
+        run: |
+          cd "$PROJECT_DIR"
+          npm run verify
+
+      - name: Build and package unsigned macOS app
+        run: |
+          cd "$PROJECT_DIR"
+          npm run dist:mac:unsigned
+
+      - name: Verify macOS build artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          RELEASE_DIR="$PROJECT_DIR/release"
+          if [[ ! -d "$RELEASE_DIR" ]]; then
+            echo "The release folder was not created." >&2
+            exit 1
+          fi
+
+          DMG_COUNT=$(find "$RELEASE_DIR" -maxdepth 1 -type f -name '*.dmg' | wc -l | tr -d ' ')
+          ZIP_COUNT=$(find "$RELEASE_DIR" -maxdepth 1 -type f -name '*.zip' | wc -l | tr -d ' ')
+          if [[ "$DMG_COUNT" -lt 1 || "$ZIP_COUNT" -lt 1 ]]; then
+            echo "Expected at least one .dmg and one .zip macOS artifact; found DMG=$DMG_COUNT ZIP=$ZIP_COUNT" >&2
+            find "$RELEASE_DIR" -maxdepth 1 -type f -print
+            exit 1
+          fi
+
+          echo "macOS build artifacts:"
+          find "$RELEASE_DIR" -maxdepth 1 -type f \( -name '*.dmg' -o -name '*.zip' \) -print
+
+      - name: Upload Split TM macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: split-tm-macos
+          path: |
+            **/release/*.dmg
+            **/release/*.zip
+          if-no-files-found: error
+          retention-days: 14
