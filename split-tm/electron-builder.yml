@@ -35,8 +35,7 @@ nsis:
 mac:
   category: public.app-category.productivity
   target:
-    - { target: dmg, arch: [x64, arm64] }
-    - { target: zip, arch: [x64, arm64] }
+    - { target: dmg, arch: [universal] }
   hardenedRuntime: true
   gatekeeperAssess: false
   entitlements: build/entitlements.mac.plist
