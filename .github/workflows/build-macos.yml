@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   build-macos:
-    name: Verify and package macOS app (Intel + Apple Silicon)
+    name: Verify and package universal macOS app (Intel + Apple Silicon)
     runs-on: macos-latest
     timeout-minutes: 60
 
@@ -72,12 +72,12 @@ jobs:
           cd "$PROJECT_DIR"
           npm run verify
 
-      - name: Build and package unsigned macOS app
+      - name: Build one unsigned universal DMG
         run: |
           cd "$PROJECT_DIR"
           npm run dist:mac:unsigned
 
-      - name: Verify macOS build artifacts
+      - name: Verify universal macOS DMG
         shell: bash
         run: |
           set -euo pipefail
@@ -89,21 +89,46 @@ jobs:
 
           DMG_COUNT=$(find "$RELEASE_DIR" -maxdepth 1 -type f -name '*.dmg' | wc -l | tr -d ' ')
           ZIP_COUNT=$(find "$RELEASE_DIR" -maxdepth 1 -type f -name '*.zip' | wc -l | tr -d ' ')
-          if [[ "$DMG_COUNT" -lt 1 || "$ZIP_COUNT" -lt 1 ]]; then
-            echo "Expected at least one .dmg and one .zip macOS artifact; found DMG=$DMG_COUNT ZIP=$ZIP_COUNT" >&2
+          if [[ "$DMG_COUNT" -ne 1 || "$ZIP_COUNT" -ne 0 ]]; then
+            echo "Expected exactly one DMG and no ZIP artifacts; found DMG=$DMG_COUNT ZIP=$ZIP_COUNT" >&2
             find "$RELEASE_DIR" -maxdepth 1 -type f -print
             exit 1
           fi
 
-          echo "macOS build artifacts:"
-          find "$RELEASE_DIR" -maxdepth 1 -type f \( -name '*.dmg' -o -name '*.zip' \) -print
+          DMG_PATH=$(find "$RELEASE_DIR" -maxdepth 1 -type f -name '*.dmg' -print -quit)
+          case "$(basename "$DMG_PATH")" in
+            *mac-universal.dmg) ;;
+            *) echo "Expected a mac-universal DMG, got: $DMG_PATH" >&2; exit 1 ;;
+          esac
 
-      - name: Upload Split TM macOS artifacts
+          MOUNT_DIR=$(mktemp -d)
+          cleanup() {
+            hdiutil detach "$MOUNT_DIR" -quiet -force >/dev/null 2>&1 || true
+            rmdir "$MOUNT_DIR" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          hdiutil attach "$DMG_PATH" -readonly -nobrowse -mountpoint "$MOUNT_DIR" -quiet
+
+          INFO_PLIST=$(find "$MOUNT_DIR" -path '*/Split TM.app/Contents/Info.plist' -print -quit)
+          if [[ -z "$INFO_PLIST" ]]; then
+            echo "Split TM.app was not found inside the DMG." >&2
+            exit 1
+          fi
+          APP_DIR="$(dirname "$(dirname "$INFO_PLIST")")"
+          EXECUTABLE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$INFO_PLIST")
+          APP_BINARY="$APP_DIR/MacOS/$EXECUTABLE"
+          if [[ ! -f "$APP_BINARY" ]]; then
+            echo "App executable not found: $APP_BINARY" >&2
+            exit 1
+          fi
+          lipo -verify_arch x86_64 arm64 "$APP_BINARY"
+          echo "Verified universal executable: $APP_BINARY"
+          echo "Universal macOS installer: $DMG_PATH"
+
+      - name: Upload universal Split TM DMG
         uses: actions/upload-artifact@v4
         with:
-          name: split-tm-macos
-          path: |
-            **/release/*.dmg
-            **/release/*.zip
+          name: split-tm-macos-universal
+          path: ${{ env.PROJECT_DIR }}/release/*-mac-universal.dmg
           if-no-files-found: error
           retention-days: 14
