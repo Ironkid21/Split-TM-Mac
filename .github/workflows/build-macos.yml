@@ -116,7 +116,7 @@ jobs:
           fi
           APP_DIR="$(dirname "$(dirname "$INFO_PLIST")")"
           EXECUTABLE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$INFO_PLIST")
-          APP_BINARY="$APP_DIR/MacOS/$EXECUTABLE"
+          APP_BINARY="$APP_DIR/Contents/MacOS/$EXECUTABLE"
           if [[ ! -f "$APP_BINARY" ]]; then
             echo "App executable not found: $APP_BINARY" >&2
             exit 1
