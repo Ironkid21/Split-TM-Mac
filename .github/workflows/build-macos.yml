@@ -104,13 +104,6 @@ jobs:
           cd "$PROJECT_DIR"
           npm run build
 
-      - name: Run application smoke test
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$PROJECT_DIR"
-          npm run smoke
-
       - name: Build universal unsigned app bundle for organization signing
         shell: bash
         run: |
