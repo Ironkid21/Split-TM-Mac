@@ -1,5 +1,4 @@
-
-name: Build Split TM for macOS
+name: Build Split TM macOS Signing Handoff
 
 on:
   workflow_dispatch:
@@ -21,16 +20,14 @@ concurrency:
 
 jobs:
   build-macos:
-    name: Verify and package universal macOS app
+    name: Verify and prepare universal macOS signing handoff
     runs-on: macos-latest
     timeout-minutes: 60
 
     steps:
-      # 1. Checkout repository
       - name: Checkout source
         uses: actions/checkout@v4
 
-      # 2. Configure Node.js
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -38,7 +35,6 @@ jobs:
           cache: npm
           cache-dependency-path: "**/package-lock.json"
 
-      # 3. Locate the Split TM application
       - name: Locate Split TM project
         shell: bash
         run: |
@@ -48,7 +44,7 @@ jobs:
           PROJECT=""
 
           while IFS= read -r PACKAGE; do
-            if node -e "const p=require(process.argv[1]); process.exit(p.scripts?.['dist:mac:unsigned'] && p.scripts?.verify ? 0 : 1)" "$PACKAGE"; then
+            if node -e "const p=require(process.argv[1]); process.exit(p.scripts?.['dist:mac:handoff'] && p.scripts?.verify ? 0 : 1)" "$PACKAGE"; then
               PROJECT="$(dirname "$PACKAGE")"
               break
             fi
@@ -72,7 +68,6 @@ jobs:
           echo "Split TM project directory: $PROJECT"
           echo "PROJECT_DIR=$PROJECT" >> "$GITHUB_ENV"
 
-      # 4. Install dependencies
       - name: Install locked dependencies
         shell: bash
         run: |
@@ -80,24 +75,21 @@ jobs:
           cd "$PROJECT_DIR"
           npm ci
 
-      # 5. Run TypeScript checks and tests
-      - name: Run verification
+      - name: Run TypeScript checks and tests
         shell: bash
         run: |
           set -euo pipefail
           cd "$PROJECT_DIR"
           npm run verify
 
-      # 6. Build universal macOS DMG
-      - name: Build universal macOS installer
+      - name: Build universal unsigned app bundle for organization signing
         shell: bash
         run: |
           set -euo pipefail
           cd "$PROJECT_DIR"
-          npm run dist:mac:unsigned
+          npm run dist:mac:handoff
 
-      # 7. Verify generated DMG and application
-      - name: Verify universal macOS DMG
+      - name: Validate app bundle and prepare signing ZIP
         shell: bash
         run: |
           set -euo pipefail
@@ -105,102 +97,85 @@ jobs:
           RELEASE_DIR="$PROJECT_DIR/release"
 
           if [[ ! -d "$RELEASE_DIR" ]]; then
-            echo "The release directory was not created." >&2
+            echo "The release directory was not created: $RELEASE_DIR" >&2
             exit 1
           fi
 
-          DMG_COUNT=$(
-            find "$RELEASE_DIR" -maxdepth 1 -type f -name '*.dmg' |
-            wc -l | tr -d ' '
-          )
+          APP_CANDIDATES="$RUNNER_TEMP/split-tm-app-candidates.txt"
+          find "$RELEASE_DIR" -type d -name "Split TM.app" -print > "$APP_CANDIDATES"
 
-          ZIP_COUNT=$(
-            find "$RELEASE_DIR" -maxdepth 1 -type f -name '*.zip' |
-            wc -l | tr -d ' '
-          )
-
-          if [[ "$DMG_COUNT" -ne 1 || "$ZIP_COUNT" -ne 0 ]]; then
-            echo "Expected exactly one DMG and no ZIP files." >&2
-            echo "Found DMG=$DMG_COUNT ZIP=$ZIP_COUNT"
-            find "$RELEASE_DIR" -maxdepth 1 -type f -print
+          APP_COUNT="$(wc -l < "$APP_CANDIDATES" | tr -d ' ')"
+          if [[ "$APP_COUNT" -ne 1 ]]; then
+            echo "Expected exactly one Split TM.app; found $APP_COUNT." >&2
+            cat "$APP_CANDIDATES" >&2
             exit 1
           fi
 
-          DMG_PATH=$(
-            find "$RELEASE_DIR" -maxdepth 1 -type f \
-              -name '*.dmg' -print -quit
-          )
+          APP_PATH="$(cat "$APP_CANDIDATES")"
+          INFO_PLIST="$APP_PATH/Contents/Info.plist"
 
-          case "$(basename "$DMG_PATH")" in
-            *mac-universal.dmg)
-              ;;
-            *)
-              echo "Expected a mac-universal DMG, got: $DMG_PATH" >&2
-              exit 1
-              ;;
-          esac
-
-          echo "Found installer: $DMG_PATH"
-
-          # Mount the DMG
-          MOUNT_DIR=$(mktemp -d)
-
-          cleanup() {
-            hdiutil detach "$MOUNT_DIR" -quiet -force \
-              >/dev/null 2>&1 || true
-            rmdir "$MOUNT_DIR" >/dev/null 2>&1 || true
-          }
-
-          trap cleanup EXIT
-
-          hdiutil attach "$DMG_PATH" \
-            -readonly \
-            -nobrowse \
-            -mountpoint "$MOUNT_DIR" \
-            -quiet
-
-          # Locate Split TM.app
-          INFO_PLIST=$(
-            find "$MOUNT_DIR" \
-              -path '*/Split TM.app/Contents/Info.plist' \
-              -print -quit
-          )
-
-          if [[ -z "$INFO_PLIST" ]]; then
-            echo "Split TM.app was not found inside the DMG." >&2
+          if [[ ! -f "$INFO_PLIST" ]]; then
+            echo "App Info.plist is missing: $INFO_PLIST" >&2
             exit 1
           fi
 
-          # Resolve application executable
-          APP_DIR="$(dirname "$(dirname "$INFO_PLIST")")"
-
-          EXECUTABLE=$(
-            /usr/libexec/PlistBuddy \
-              -c 'Print :CFBundleExecutable' \
-              "$INFO_PLIST"
-          )
-
-          APP_BINARY="$APP_DIR/Contents/MacOS/$EXECUTABLE"
+          EXECUTABLE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$INFO_PLIST")"
+          APP_BINARY="$APP_PATH/Contents/MacOS/$EXECUTABLE"
 
           if [[ ! -f "$APP_BINARY" ]]; then
             echo "App executable not found: $APP_BINARY" >&2
             exit 1
           fi
 
-          # Verify both CPU architectures
-          echo "Checking universal binary architectures..."
-
+          echo "Validating universal architecture of the app executable..."
           lipo "$APP_BINARY" -verify_arch x86_64 arm64
 
-          echo "Universal binary verification successful."
-          echo "Verified executable: $APP_BINARY"
-          echo "Universal installer: $DMG_PATH"
+          ELECTRON_FRAMEWORK="$APP_PATH/Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework"
+          if [[ ! -f "$ELECTRON_FRAMEWORK" ]]; then
+            echo "Electron Framework binary was not found: $ELECTRON_FRAMEWORK" >&2
+            exit 1
+          fi
 
-      # 8. Upload DMG to GitHub Actions
-      - name: Upload universal Split TM DMG
+          echo "Validating universal architecture of Electron Framework..."
+          lipo "$ELECTRON_FRAMEWORK" -verify_arch x86_64 arm64
+
+          echo "Checking all embedded Mach-O files for both architectures..."
+          MACHO_COUNT=0
+          while IFS= read -r -d '' FILE_PATH; do
+            if file -b "$FILE_PATH" | grep -q "Mach-O"; then
+              lipo "$FILE_PATH" -verify_arch x86_64 arm64
+              MACHO_COUNT=$((MACHO_COUNT + 1))
+            fi
+          done < <(find "$APP_PATH" -type f -print0)
+
+          if [[ "$MACHO_COUNT" -eq 0 ]]; then
+            echo "No Mach-O binaries were found inside the app bundle." >&2
+            exit 1
+          fi
+
+          VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$INFO_PLIST")"
+          HANDOFF_DIR="$PROJECT_DIR/signing-handoff"
+          mkdir -p "$HANDOFF_DIR"
+
+          ZIP_PATH="$HANDOFF_DIR/Split-TM-${VERSION}-mac-universal-for-signing.zip"
+          rm -f "$ZIP_PATH"
+
+          # ditto preserves macOS bundle metadata and keeps the .app as the archive root.
+          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "$ZIP_PATH"
+
+          if [[ ! -s "$ZIP_PATH" ]]; then
+            echo "Signing handoff ZIP was not created correctly." >&2
+            exit 1
+          fi
+
+          echo "Validated app: $APP_PATH"
+          echo "Mach-O binaries checked: $MACHO_COUNT"
+          echo "Signing handoff archive: $ZIP_PATH"
+
+      - name: Upload universal Split TM signing handoff
         uses: actions/upload-artifact@v4
         with:
-          name: split-tm-macos-universal
-          path: ${{ env.PROJECT_DIR }}/release/*-mac-universal.dmg
+          name: split-tm-macos-universal-signing-handoff
+          path: ${{ env.PROJECT_DIR }}/signing-handoff/*-for-signing.zip
           if-no-files-found: error
           retention-days: 14
