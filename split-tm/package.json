@@ -32,7 +32,7 @@
     "@types/yauzl": "^3.4.0",
     "@vitejs/plugin-react": "^6.1.2",
     "concurrently": "^10.0.6",
-    "electron": "^44.7.0",
+    "electron": "44.12.2",
     "electron-builder": "^26.15.3",
     "esbuild": "^0.28.2",
     "exceljs": "^4.4.0",
