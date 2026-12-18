@@ -111,6 +111,26 @@ jobs:
           cd "$PROJECT_DIR"
           npm run dist:mac:handoff
 
+      - name: Ad-hoc sign app bundle (required after Electron fuses are flipped)
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # electron-builder flips the Electron fuses, which edits Electron Framework.
+          # With identity=null nothing re-signs it, so the original signature no longer
+          # matches and macOS kills the app at launch (CODESIGNING, Invalid Page).
+          # An ad-hoc signature makes the bundle internally consistent. The organization
+          # later replaces it with its Developer ID Application signature (codesign --force).
+          APP_PATH="$(find "$PROJECT_DIR/release" -type d -name "Split TM.app" -print -quit)"
+          if [[ -z "$APP_PATH" ]]; then
+            echo "Split TM.app was not found under $PROJECT_DIR/release" >&2
+            exit 1
+          fi
+
+          codesign --force --deep --sign - --timestamp=none "$APP_PATH"
+          codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+          echo "Ad-hoc signature is valid for: $APP_PATH"
+
       - name: Validate app bundle and prepare signing ZIP
         shell: bash
         run: |
@@ -189,6 +209,12 @@ jobs:
             echo "Signing handoff ZIP was not created correctly." >&2
             exit 1
           fi
+
+          # Re-verify the signature from the ZIP itself, exactly as the recipient will receive it.
+          VERIFY_DIR="$RUNNER_TEMP/zip-verify"
+          rm -rf "$VERIFY_DIR"; mkdir -p "$VERIFY_DIR"
+          ditto -x -k "$ZIP_PATH" "$VERIFY_DIR"
+          codesign --verify --deep --strict --verbose=2 "$VERIFY_DIR/Split TM.app"
 
           echo "Validated app: $APP_PATH"
           echo "Mach-O binaries checked: $MACHO_COUNT"
